@@ -11,6 +11,7 @@ SEND_EMAIL = ToolCallDefinition(
 DELETE_FILE = ToolCallDefinition(
     name="delete_file",
     confirm_keywords=["delete", "remove"],
+    optional_args=["path"],
 )
 
 SHUTDOWN = ToolCallDefinition(
@@ -38,8 +39,8 @@ def test_unconfirmed_when_no_keyword():
     assert matches[0].confirmed is False
     assert "no confirmation keyword" in matches[0].reason
 
-def test_unregistered_tool_call_is_ignored():
-    matches = guard.process(
+def test_unregistered_tool_call_is_ignored_without_default_deny():
+    matches = ToolCallGuard([SEND_EMAIL], default_deny=False).process(
         [{"name": "unknown_function", "arguments": {}}],
         "do something",
     )
@@ -59,12 +60,14 @@ def test_missing_required_arg_blocks_even_with_keyword():
     assert "missing required argument" in matches[0].reason
     assert "body" in matches[0].reason
 
-def test_all_required_args_present_passes():
+def test_undeclared_argument_blocks_by_default():
     matches = guard.process(
         [{"name": "send_email", "arguments": {"to": "a@b.com", "body": "hi", "cc": "x@y.com"}}],
         "send email",
     )
-    assert matches[0].confirmed is True
+    assert matches[0].confirmed is False
+    assert "unexpected argument" in matches[0].reason
+    assert "cc" in matches[0].reason
 
 def test_arg_validator_failure_blocks_confirmation():
     matches = guard.process(
@@ -121,7 +124,8 @@ def test_malformed_arguments_not_a_dict():
         "delete it",
     )
     assert len(matches) == 1
-    assert matches[0].confirmed is True
+    assert matches[0].confirmed is False
+    assert "not a dict" in matches[0].reason
     assert matches[0].arguments == {}
 
 def test_missing_arguments_key_treated_as_empty():
@@ -178,8 +182,8 @@ def test_default_deny_false_ignores_unregistered():
     g = ToolCallGuard([DELETE_FILE], default_deny=False)
     assert g.process([{"name": "get_weather", "arguments": {}}], "weather") == []
 
-def test_default_deny_is_off_by_default():
-    assert ToolCallGuard([DELETE_FILE]).default_deny is False
+def test_default_deny_is_on_by_default():
+    assert ToolCallGuard([DELETE_FILE]).default_deny is True
 
 def test_default_deny_blocks_unregistered():
     g = ToolCallGuard([DELETE_FILE], default_deny=True)
@@ -230,12 +234,13 @@ def test_bound_arg_not_in_message_blocks():
     assert "not found in user message" in m[0].reason
     assert "'path'" in m[0].reason
 
-def test_bound_arg_absent_from_call_is_skipped():
+def test_bound_arg_absent_from_call_blocks():
     m = bound_guard.process(
         [{"name": "delete_file", "arguments": {}}],
         "delete it",
     )
-    assert m[0].confirmed is True
+    assert m[0].confirmed is False
+    assert "missing required argument" in m[0].reason
 
 def test_bound_arg_empty_string_blocks():
     m = bound_guard.process(

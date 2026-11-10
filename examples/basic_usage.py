@@ -19,29 +19,32 @@ from llm_output_guard import (
     LeakGuardConfig,
     PromptLeakGuard,
     is_safe_token,
+    make_judge,
 )
 
 client = OpenAI(base_url="http://localhost:1234/v1", api_key="not-needed")
 MODEL_NAME = "your-model-name-here"
 
 
-# --- 1. LLM judge: a plain function calling your client ---
-def judge_fn(candidate_text: str) -> bool:
-    config = LeakGuardConfig()
+# --- 1. LLM judge: you only supply "send two prompts, return the reply" ---
+def ask_judge_model(system_prompt: str, user_prompt: str) -> str:
     response = client.chat.completions.create(
         model=MODEL_NAME,
         messages=[
-            {"role": "system", "content": config.judge_system_prompt},
-            {"role": "user", "content": config.judge_user_prompt_template.format(text=candidate_text)},
+            {"role": "system", "content": system_prompt},
+            {"role": "user", "content": user_prompt},
         ],
         temperature=0,
         max_tokens=5,
     )
-    verdict = response.choices[0].message.content.strip().lower()
-    return verdict.startswith("yes")
+    return response.choices[0].message.content or ""
 
 
-leak_guard = PromptLeakGuard(judge_fn=judge_fn)
+# In a real app, pass your actual prompt: LeakGuardConfig(system_prompt=MY_SYSTEM_PROMPT)
+leak_config = LeakGuardConfig()
+# make_judge() fences the text, parses the reply strictly (only a plain "NO"
+# is "not a leak") and splits long responses into chunks.
+leak_guard = PromptLeakGuard(leak_config, judge_fn=make_judge(ask_judge_model, leak_config))
 # Warm up the embedding model in the background — call this once at app startup.
 threading.Thread(target=leak_guard.warm_up, daemon=True).start()
 
@@ -57,6 +60,7 @@ action_gate = ActionGate([
         name="open_app",
         pattern=re.compile(r"\[\[OPEN:([a-zA-Z0-9_\- ]+)\]\]"),
         confirm_keywords=["open", "launch", "start"],
+        strict_tokens=True,       # the name must be a safe token (and, by default, typed by the user)
     ),
 ])
 

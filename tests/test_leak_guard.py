@@ -39,10 +39,11 @@ def test_judge_fn_confirms_leak():
     assert verdict.is_leak is True
     assert verdict.safe_text == guard.config.fallback_reply
 
-def test_judge_fn_failure_is_fail_open():
+def test_judge_fn_failure_is_fail_open_when_configured():
     def broken_judge(_text: str) -> bool:
         raise RuntimeError("network unavailable")
-    guard = PromptLeakGuard(judge_fn=broken_judge)
+    config = LeakGuardConfig(fail_closed_on_error=False)
+    guard = PromptLeakGuard(config, judge_fn=broken_judge)
     text = "INTERNAL RULE test"
     verdict = guard.check(text)
     assert verdict.is_leak is False
@@ -119,10 +120,11 @@ def test_async_sync_function_returning_awaitable_works():
     g = PromptLeakGuard(judge_fn=lambda t: inner())
     assert asyncio.run(g.check_async(LEAKY)).is_leak is True
 
-def test_async_judge_error_fail_open_by_default():
+def test_async_judge_error_fail_open_when_configured():
     async def judge(text):
         raise RuntimeError("down")
-    v = asyncio.run(PromptLeakGuard(judge_fn=judge).check_async(LEAKY))
+    cfg = LeakGuardConfig(fail_closed_on_error=False)
+    v = asyncio.run(PromptLeakGuard(cfg, judge_fn=judge).check_async(LEAKY))
     assert v.is_leak is False and v.judged is False and "fail-open" in v.reason
 
 def test_async_judge_error_fail_closed_when_configured():

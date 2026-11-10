@@ -20,9 +20,9 @@ from __future__ import annotations
 
 import re
 from dataclasses import dataclass
-from typing import List, Optional, Tuple
+from typing import Dict, List, Optional, Tuple
 
-from ._confirmation import is_confirmed_by_keywords
+from ._confirmation import is_confirmed_by_keywords, validate_keywords, value_appears_in_text
 
 @dataclass
 class ActionDefinition:
@@ -50,6 +50,23 @@ class ActionDefinition:
     # If True, a confirmation keyword that is negated in the same clause
     # ("don't shut down", "не закрывай") does not confirm the action.
     reject_negated: bool = True
+    # True (default): the captured group must literally appear in the user's
+    # message as a whole token: "open notepad" confirms [[OPEN:notepad]] but
+    # not [[OPEN:cmd]]. Set it to False only if the model is expected to
+    # translate the request ("open the calculator" -> [[OPEN:calc]]); then a
+    # confirmation keyword confirms the marker with ANY captured value, so
+    # check the value against an allow-list yourself.
+    group_in_message: bool = True
+    # Maximum number of markers of this action that one user message can
+    # confirm (None = unlimited). Extra markers are returned unconfirmed.
+    max_per_turn: Optional[int] = None
+
+    def __post_init__(self):
+        validate_keywords(self.confirm_keywords, f"ActionDefinition {self.name!r}")
+        if not isinstance(self.pattern, re.Pattern):
+            raise TypeError(f"ActionDefinition {self.name!r}: pattern must be a compiled regex")
+        if self.pattern.fullmatch("") is not None:
+            raise ValueError(f"ActionDefinition {self.name!r}: pattern must not match an empty string")
 
 
 @dataclass
@@ -58,6 +75,7 @@ class ActionMatch:
     raw_match: str
     group: Optional[str]           # captured group content, if any (e.g. an app name)
     confirmed: bool                # whether the real user message confirmed it
+    reason: str = ""               # why it was not confirmed (empty if confirmed)
 
 
 class ActionGate:
@@ -107,15 +125,39 @@ class ActionGate:
         matches: List[ActionMatch] = []
 
         for action in self.actions:
+            confirmed_count = 0
             for m in action.pattern.finditer(model_output):
                 group = m.group(1) if m.groups() else None
-                confirmed = self._is_confirmed(action, user_message)
-                if confirmed and action.strict_tokens and group is not None:
-                    confirmed = is_safe_token(group.strip())
+                confirmed, reason = evaluate_marker(
+                    action, group, user_message, confirmed_count
+                )
+                if confirmed:
+                    confirmed_count += 1
                 matches.append(ActionMatch(
-                    action=action, raw_match=m.group(0), group=group, confirmed=confirmed,
+                    action=action, raw_match=m.group(0), group=group,
+                    confirmed=confirmed, reason=reason,
                 ))
             cleaned = action.pattern.sub("", cleaned)
+
+        # Stripping a marker can splice the text around it into a new marker
+        # ("[[SHUT[[SHUTDOWN]]DOWN]]"). Keep stripping until nothing is left;
+        # a marker that only exists after stripping is never confirmed.
+        for _ in range(_MAX_STRIP_PASSES):
+            found = False
+            for action in self.actions:
+                spliced = [m for m in action.pattern.finditer(cleaned) if m.end() > m.start()]
+                if not spliced:
+                    continue
+                found = True
+                for m in spliced:
+                    matches.append(ActionMatch(
+                        action=action, raw_match=m.group(0),
+                        group=m.group(1) if m.groups() else None,
+                        confirmed=False, reason=REASSEMBLED_REASON,
+                    ))
+                cleaned = action.pattern.sub("", cleaned)
+            if not found:
+                break
         return cleaned.rstrip(), matches
 
     @staticmethod
@@ -126,11 +168,54 @@ class ActionGate:
         )
 
 
+REASSEMBLED_REASON = "marker reassembled after stripping another marker"
+_MAX_STRIP_PASSES = 50
+
+
+def evaluate_marker(
+    action: ActionDefinition,
+    group: Optional[str],
+    user_message: str,
+    already_confirmed: int = 0,
+) -> Tuple[bool, str]:
+    """
+    Decides whether one found marker is confirmed. Shared by ActionGate and
+    StreamGuard so both apply exactly the same rules.
+
+    Returns (confirmed, reason); reason is empty when confirmed.
+    """
+    if not is_confirmed_by_keywords(
+        user_message, action.confirm_keywords, reject_negated=action.reject_negated
+    ):
+        return False, "no confirmation keyword in user message"
+    if group is not None:
+        token = group.strip(" ")
+        if action.strict_tokens and not is_safe_token(token):
+            return False, "captured value is not a safe token"
+        if action.group_in_message and not value_appears_in_text(token, user_message):
+            return False, "captured value not found in user message"
+    if action.max_per_turn is not None and already_confirmed >= action.max_per_turn:
+        return False, "more markers than max_per_turn allows"
+    return True, ""
+
+
 # Safe characters for a name extracted from a marker, if it's then passed to
-# an external command (e.g. launching an application). Using this pattern on
-# the calling code's side protects against shell injection via marker content.
-SAFE_TOKEN_PATTERN = re.compile(r"^[a-zA-Zа-яА-Я0-9_\- ]+$")
+# an external command (e.g. launching an application): words made of
+# letters/digits/underscore/hyphen, separated by single spaces. No word may
+# start with a hyphen, so the value cannot smuggle in command-line options
+# ("powershell -enc ...", "--help").
+_SAFE_WORD = r"[a-zA-Zа-яА-ЯёЁ0-9_][a-zA-Zа-яА-ЯёЁ0-9_\-]*"
+SAFE_TOKEN_PATTERN = re.compile(_SAFE_WORD + r"(?: " + _SAFE_WORD + r")*")
 
 def is_safe_token(value: str) -> bool:
-    """True if the string consists only of letters/digits/space/hyphen/underscore."""
-    return bool(SAFE_TOKEN_PATTERN.match(value.strip()))
+    """
+    True if the string is one or more words of letters/digits/underscore/
+    hyphen separated by single spaces, and no word starts with a hyphen.
+
+    The value is checked exactly as given (no stripping): leading/trailing
+    whitespace, control characters and newlines are rejected. This blocks
+    shell metacharacters and option injection, but it is not an allow-list:
+    "cmd" and "powershell" are safe tokens. For anything that launches
+    programs, also check the value against the names you actually support.
+    """
+    return isinstance(value, str) and SAFE_TOKEN_PATTERN.fullmatch(value) is not None
