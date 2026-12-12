@@ -20,7 +20,7 @@ from __future__ import annotations
 
 import re
 from dataclasses import dataclass
-from typing import Dict, List, Optional, Tuple
+from typing import List, Optional, Sequence, Tuple
 
 from ._confirmation import is_confirmed_by_keywords, validate_keywords, value_appears_in_text
 
@@ -28,7 +28,9 @@ from ._confirmation import is_confirmed_by_keywords, validate_keywords, value_ap
 class ActionDefinition:
     """
     name: human-readable action name, for logging.
-    pattern: a compiled regex with ONE capture group (or none).
+    pattern: a compiled regex with at most ONE capture group. A pattern
+        with more groups is rejected: only the first group would be checked
+        against the user's message. Use (?:...) for grouping.
 
         SECURITY NOTE — ReDoS: this pattern runs against the MODEL'S OUTPUT,
         which is influenced by user input and can be adversarially shaped
@@ -60,11 +62,21 @@ class ActionDefinition:
     # Maximum number of markers of this action that one user message can
     # confirm (None = unlimited). Extra markers are returned unconfirmed.
     max_per_turn: Optional[int] = None
+    # False (default): the same marker (same action, same captured value)
+    # repeated in one reply is confirmed only once; the repeats are returned
+    # unconfirmed. "buy milk" confirms one [[BUY:milk]], not five.
+    allow_repeats: bool = False
 
     def __post_init__(self):
         validate_keywords(self.confirm_keywords, f"ActionDefinition {self.name!r}")
         if not isinstance(self.pattern, re.Pattern):
             raise TypeError(f"ActionDefinition {self.name!r}: pattern must be a compiled regex")
+        if self.pattern.groups > 1:
+            raise ValueError(
+                f"ActionDefinition {self.name!r}: pattern has {self.pattern.groups} capture groups; "
+                "at most one is supported (only that one is checked against the user's message). "
+                "Use (?:...) for the others."
+            )
         if self.pattern.fullmatch("") is not None:
             raise ValueError(f"ActionDefinition {self.name!r}: pattern must not match an empty string")
 
@@ -125,14 +137,14 @@ class ActionGate:
         matches: List[ActionMatch] = []
 
         for action in self.actions:
-            confirmed_count = 0
+            confirmed_groups: List[Optional[str]] = []
             for m in action.pattern.finditer(model_output):
                 group = m.group(1) if m.groups() else None
                 confirmed, reason = evaluate_marker(
-                    action, group, user_message, confirmed_count
+                    action, group, user_message, confirmed_groups
                 )
                 if confirmed:
-                    confirmed_count += 1
+                    confirmed_groups.append(group)
                 matches.append(ActionMatch(
                     action=action, raw_match=m.group(0), group=group,
                     confirmed=confirmed, reason=reason,
@@ -142,7 +154,10 @@ class ActionGate:
         # Stripping a marker can splice the text around it into a new marker
         # ("[[SHUT[[SHUTDOWN]]DOWN]]"). Keep stripping until nothing is left;
         # a marker that only exists after stripping is never confirmed.
-        for _ in range(_MAX_STRIP_PASSES):
+        # No pass limit: every pass removes at least one non-empty match, so
+        # the text gets strictly shorter and the loop ends. (A fixed limit let
+        # a marker nested deeper than the limit survive into the text.)
+        while True:
             found = False
             for action in self.actions:
                 spliced = [m for m in action.pattern.finditer(cleaned) if m.end() > m.start()]
@@ -169,18 +184,21 @@ class ActionGate:
 
 
 REASSEMBLED_REASON = "marker reassembled after stripping another marker"
-_MAX_STRIP_PASSES = 50
+REPEAT_REASON = "repeat of a marker already confirmed this turn"
 
 
 def evaluate_marker(
     action: ActionDefinition,
     group: Optional[str],
     user_message: str,
-    already_confirmed: int = 0,
+    confirmed_groups: Sequence[Optional[str]] = (),
 ) -> Tuple[bool, str]:
     """
     Decides whether one found marker is confirmed. Shared by ActionGate and
     StreamGuard so both apply exactly the same rules.
+
+    confirmed_groups: captured values of the markers of this action already
+    confirmed in this turn (one entry per marker).
 
     Returns (confirmed, reason); reason is empty when confirmed.
     """
@@ -194,9 +212,15 @@ def evaluate_marker(
             return False, "captured value is not a safe token"
         if action.group_in_message and not value_appears_in_text(token, user_message):
             return False, "captured value not found in user message"
-    if action.max_per_turn is not None and already_confirmed >= action.max_per_turn:
+    if action.max_per_turn is not None and len(confirmed_groups) >= action.max_per_turn:
         return False, "more markers than max_per_turn allows"
+    if not action.allow_repeats and _repeat_key(group) in map(_repeat_key, confirmed_groups):
+        return False, REPEAT_REASON
     return True, ""
+
+
+def _repeat_key(group: Optional[str]) -> Optional[str]:
+    return None if group is None else group.strip(" ")
 
 
 # Safe characters for a name extracted from a marker, if it's then passed to

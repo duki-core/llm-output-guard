@@ -147,6 +147,10 @@ def is_confirmed_by_keywords(
 _VALUE_LEFT = r"""(?<![^\s"'“‘«(\[{<`])"""
 _VALUE_RIGHT = r"""(?=[.,;:!?"'”’»)\]}>`]*(?:\s|$))"""
 
+# Leading/trailing whitespace, any whitespace other than a plain space,
+# doubled spaces, and control characters.
+_IRREGULAR_SPACE = re.compile(r"^\s|\s$|[^\S ]|  |[\x00-\x1f\x7f-\x9f]")
+
 def value_appears_in_text(value: Any, user_message: str, match_case: bool = False) -> bool:
     """
     True if `value` literally appears in the message as a whole token.
@@ -160,6 +164,11 @@ def value_appears_in_text(value: Any, user_message: str, match_case: bool = Fals
             value_appears_in_text(v, user_message, match_case) for v in value
         )
     if isinstance(value, dict) or value is None:
+        return False
+    if isinstance(value, str) and _IRREGULAR_SPACE.search(value):
+        # Comparison collapses whitespace, so " a.txt", "a.txt\n" or
+        # "a\tb" would match a typed "a.txt" / "a b" while the tool gets
+        # a different value. Only single plain spaces between words count.
         return False
     needle = normalize_text(value, match_case)
     if not needle:

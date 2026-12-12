@@ -12,7 +12,7 @@ Built for local / self-hosted setups (LM Studio, Ollama, llama.cpp servers), but
 
 - **Zero required dependencies** (semantic layer is optional)
 - **Python 3.9+**
-- **298 tests**, MIT licensed
+- **354 tests**, MIT licensed
 
 ---
 
@@ -80,7 +80,7 @@ for m in matches:
 | `open notepad` | `[[OPEN:cmd]]` | ⛔ blocked (`group_in_message`: the user never typed `cmd`) |
 | `open notepad` | `[[OPEN:powershell -enc …]]` | ⛔ blocked (`strict_tokens`: not a safe token) |
 
-The captured value must be typed by the user (`group_in_message`, on by default). If your model is expected to translate the request ("open the calculator" → `[[OPEN:calc]]`), set `group_in_message=False` — but then a confirmation keyword confirms the marker with *any* captured value, so check it against an allow-list. `max_per_turn=1` caps how many markers of one action a single message can confirm. `ActionMatch.reason` says why a marker was blocked.
+The captured value must be typed by the user (`group_in_message`, on by default). If your model is expected to translate the request ("open the calculator" → `[[OPEN:calc]]`), set `group_in_message=False` — but then a confirmation keyword confirms the marker with *any* captured value, so check it against an allow-list. The same marker repeated in one reply is confirmed once (`allow_repeats=True` to allow more), and `max_per_turn=1` caps how many markers of one action a single message can confirm. A pattern may have at most one capture group.  `ActionMatch.reason` says why a marker was blocked.
 
 `is_safe_token()` accepts words of letters/digits/`_`/`-` separated by single spaces, with no word starting with `-` (no option injection). It is not an allow-list — `cmd` is a safe token — so check the value against the apps you actually support.
 
@@ -97,6 +97,7 @@ guard = ToolCallGuard(
             required_args=["path"],
             arg_validators={"path": is_safe_path("/srv/app/files")},
             args_in_message=["path"],       # the path must be typed by the user
+            max_per_turn=1,                 # optional: at most one delete per message
         ),
     ],
     default_deny=True,                       # unknown tools are blocked, not ignored
@@ -247,6 +248,16 @@ This is defense in depth, not a proof of safety.
 For irreversible actions (deleting data, sending money, shutting down) keep a real confirm dialog on top of this library.
 
 ---
+
+## Upgrading from 0.6
+
+0.7.0 fixes the findings of the December 2026 code review (details in `CHANGELOG.md`):
+
+| Change | To get the old behaviour |
+|---|---|
+| An identical tool call or marker repeated in one turn is confirmed once | `allow_repeats=True` |
+| An `ActionDefinition` pattern with more than one capture group raises | use `(?:...)` for the extra groups |
+| An `args_in_message` value with leading/trailing, doubled or non-space whitespace (or control characters) is never "typed by the user" | — |
 
 ## Upgrading from 0.5
 

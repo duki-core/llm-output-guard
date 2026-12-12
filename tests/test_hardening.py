@@ -279,10 +279,9 @@ def test_json_string_arguments_block_the_call():
 
 def test_missing_or_null_arguments_mean_no_arguments():
     wipe = ToolCallDefinition(name="wipe", confirm_keywords=["wipe"])
-    m = ToolCallGuard([wipe]).process(
-        [{"name": "wipe"}, {"name": "wipe", "arguments": None}], "wipe tmp",
-    )
-    assert [x.confirmed for x in m] == [True, True]
+    for call in ({"name": "wipe"}, {"name": "wipe", "arguments": None}):
+        m = ToolCallGuard([wipe]).process([call], "wipe tmp")
+        assert m[0].confirmed is True and m[0].arguments == {}
 
 
 # --- 6. negation ---

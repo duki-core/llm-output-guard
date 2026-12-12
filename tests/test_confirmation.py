@@ -72,8 +72,11 @@ def test_value_word_boundary():
 def test_value_path_with_trailing_punctuation():
     assert value_appears_in_text("/tmp/x", "delete /tmp/x.") is True
 
-def test_value_whitespace_normalized():
-    assert value_appears_in_text("my  file.txt", "delete my file.txt") is True
+def test_typed_whitespace_is_normalized_but_value_whitespace_is_not():
+    # The user's message may have any spacing; the value the tool receives
+    # must be exactly the typed words, or it is a different file name.
+    assert value_appears_in_text("my file.txt", "delete my   file.txt") is True
+    assert value_appears_in_text("my  file.txt", "delete my file.txt") is False
 
 def test_value_list_requires_all():
     assert value_appears_in_text(["a", "b"], "a and b") is True
