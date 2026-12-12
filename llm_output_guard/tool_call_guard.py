@@ -34,6 +34,13 @@ class ToolCallDefinition:
     # no Unicode compatibility folding). Use for paths on case-sensitive
     # filesystems.
     args_match_case: bool = False
+    # Maximum number of calls of this tool that one user message can
+    # confirm (None = unlimited). Extra calls are returned unconfirmed.
+    max_per_turn: Optional[int] = None
+    # False (default): an identical call (same name, same arguments) repeated
+    # in one batch is confirmed only once; the repeats are returned
+    # unconfirmed. "send 100 to bob" confirms one transfer, not five.
+    allow_repeats: bool = False
 
     def __post_init__(self):
         if not isinstance(self.name, str) or not self.name:
@@ -97,6 +104,8 @@ class ToolCallGuard:
         user_message: str,
     ) -> List[ToolCallMatch]:
         matches: List[ToolCallMatch] = []
+        # Arguments of the calls confirmed so far in this batch, per tool.
+        confirmed: Dict[str, List[Dict[str, Any]]] = {}
 
         for tc in tool_calls:
             if not isinstance(tc, dict):
@@ -132,12 +141,16 @@ class ToolCallGuard:
                 ))
                 continue
 
-            confirmed, reason = self._evaluate(defn, arguments, user_message)
+            ok, reason = self._evaluate(defn, arguments, user_message)
+            if ok:
+                ok, reason = self._check_repeats(defn, arguments, confirmed.get(call_name, []))
+            if ok:
+                confirmed.setdefault(call_name, []).append(arguments)
             matches.append(ToolCallMatch(
                 definition=defn,
                 call_name=call_name,
                 arguments=arguments,
-                confirmed=confirmed,
+                confirmed=ok,
                 reason=reason,
             ))
 
@@ -157,6 +170,19 @@ class ToolCallGuard:
             confirmed=False,
             reason=reason,
         )
+
+    @staticmethod
+    def _check_repeats(
+        defn: ToolCallDefinition,
+        arguments: Dict[str, Any],
+        earlier: List[Dict[str, Any]],
+    ) -> Tuple[bool, str]:
+        """Per-turn limits, applied only to calls that passed every other check."""
+        if defn.max_per_turn is not None and len(earlier) >= defn.max_per_turn:
+            return False, "more calls than max_per_turn allows"
+        if not defn.allow_repeats and any(_same_arguments(arguments, e) for e in earlier):
+            return False, "repeat of a call already confirmed this turn"
+        return True, ""
 
     @staticmethod
     def _evaluate(
@@ -201,3 +227,14 @@ class ToolCallGuard:
             return False, "no confirmation keyword in user message"
 
         return True, ""
+
+
+def _same_arguments(a: Any, b: Any) -> bool:
+    """Equality that also tells 1 from True and 1 from 1.0 (JSON-wise distinct)."""
+    if type(a) is not type(b):
+        return False
+    if isinstance(a, dict):
+        return a.keys() == b.keys() and all(_same_arguments(a[k], b[k]) for k in a)
+    if isinstance(a, (list, tuple)):
+        return len(a) == len(b) and all(_same_arguments(x, y) for x, y in zip(a, b))
+    return a == b

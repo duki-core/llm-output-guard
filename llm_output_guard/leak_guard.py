@@ -131,20 +131,26 @@ class LeakVerdict:
 
 _DASHES = dict.fromkeys(map(ord, "‐‑‒–—―−"), "-")
 
-def _fold(text: Any) -> str:
+def _fold(text: Any, format_chars: str = "") -> str:
     """
     Canonical form for string matching: NFKC, invisible format characters
-    (zero-width space/joiner, soft hyphen, ...) removed, dash look-alikes
-    mapped to "-", whitespace collapsed, casefolded.
+    (zero-width space/joiner, soft hyphen, ...) replaced with `format_chars`
+    (removed by default), dash look-alikes mapped to "-", whitespace
+    collapsed, casefolded.
     """
     text = unicodedata.normalize("NFKC", str(text))
-    text = "".join(ch for ch in text if unicodedata.category(ch) != "Cf")
+    text = "".join(format_chars if unicodedata.category(ch) == "Cf" else ch for ch in text)
     text = text.translate(_DASHES)
     return re.sub(r"\s+", " ", text).casefold()
 
 def _squash(folded: str) -> str:
     """Letters and digits only: "s y s t e m - p r o m p t" -> "systemprompt"."""
     return re.sub(r"[\W_]+", "", folded)
+
+# CJK ideographs, kana and hangul: one character is roughly one token.
+_CJK = "\u3040-\u30ff\u3400-\u4dbf\u4e00-\u9fff\uac00-\ud7af\uf900-\ufaff"
+_MAX_UNIT_CHARS = 24
+_UNIT = re.compile(f"[{_CJK}]|[^\\s{_CJK}]{{1,{_MAX_UNIT_CHARS}}}")
 
 # Canaries shorter than this (letters/digits only) are not matched in
 # squashed form: too many accidental hits inside ordinary words.
@@ -222,11 +228,17 @@ class PromptLeakGuard:
         if not shingles:
             return False
         size = next(iter(shingles)).count(" ") + 1
-        words = re.findall(r"\w+", _fold(text))
-        return any(
-            " ".join(words[i:i + size]) in shingles
-            for i in range(len(words) - size + 1)
-        )
+        # Invisible characters are tried both ways: removed ("sys\u200btem"
+        # -> "system") and as word separators ("You\u200bare\u200bACME" is
+        # displayed as "YouareACME" but read as words).
+        for separator in ("", " "):
+            words = re.findall(r"\w+", _fold(text, separator))
+            if any(
+                " ".join(words[i:i + size]) in shingles
+                for i in range(len(words) - size + 1)
+            ):
+                return True
+        return False
 
     def semantic_score(self, text: str) -> float:
         embedder = self._get_embedder()
@@ -245,15 +257,28 @@ class PromptLeakGuard:
         return float(np.max(scores))
 
     def _windows(self, text: str) -> List[str]:
+        """
+        Overlapping slices of `text`, each about `semantic_window_words`
+        words long. Word units are counted so that text without spaces
+        cannot hide in one oversized "word": invisible format characters
+        count as spaces, each CJK character is a unit, and other runs are
+        cut every _MAX_UNIT_CHARS characters.
+        """
         size = self.config.semantic_window_words
-        words = text.split()
-        if size <= 0 or len(words) <= size:
+        if size <= 0:
+            return [text]
+        spaced = "".join(" " if unicodedata.category(ch) == "Cf" else ch for ch in text)
+        units = [m.span() for m in _UNIT.finditer(spaced)]
+        if len(units) <= size:
             return [text]
         step = max(1, size // 2)
-        return [
-            " ".join(words[i:i + size])
-            for i in range(0, max(1, len(words) - step), step)
-        ]
+        windows = []
+        for i in range(0, len(units), step):
+            last = min(i + size, len(units)) - 1
+            windows.append(spaced[units[i][0]:units[last][1]])
+            if last == len(units) - 1:
+                break
+        return windows
 
     def is_suspected(self, text: str) -> bool:
         if self.contains_canary(text) or self.quotes_system_prompt(text):

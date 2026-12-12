@@ -1,5 +1,40 @@
 # Changelog
 
+## 0.7.0
+
+Fixes for the December 2026 code review. Regression tests: `tests/test_review_fixes.py`.
+
+### Breaking
+
+- `ToolCallGuard` and `ActionGate`/`StreamGuard`: an identical call (same name and arguments) or
+  marker (same action and captured value) repeated in one turn is confirmed only once. Opt out per
+  definition with `allow_repeats=True`.
+- `ActionDefinition` raises if the pattern has more than one capture group (only the first one was
+  checked against the user's message).
+- `args_in_message` / `group_in_message`: a string value with leading or trailing whitespace, doubled
+  spaces, tabs, newlines, non-breaking spaces or control characters never counts as typed by the user.
+  It used to be collapsed before comparison, so `" a.txt"` matched a typed `a.txt`.
+
+### Added
+
+- `ToolCallDefinition.max_per_turn`, like `ActionDefinition.max_per_turn`.
+
+### Fixed
+
+- `ActionGate`, `sanitize()`: markers nested more than 50 levels deep
+  (`"[[SHUT" * 51 + "[[SHUTDOWN]]" + "DOWN]]" * 51`) survived the strip loop. Stripping now runs until
+  nothing is left. `sanitize()` no longer uses a replacement that itself matches a pattern.
+- `StreamGuard`: a marker spliced together from text that was already shown and text still held back
+  (nesting deeper than `max_marker_len`) was shown to the user. The guard keeps the last
+  `max_marker_len` shown characters and removes the held-back part of such a marker (reported as
+  unconfirmed).
+- `PromptLeakGuard.quotes_system_prompt`: words joined with zero-width or other invisible format
+  characters were read as one word and defeated the quote check.
+- `PromptLeakGuard` semantic windows: text without spaces (zero-width separators, CJK) was scored as
+  a single window, so only its beginning reached the embedding model. Windows now count invisible
+  characters as spaces, each CJK character as a unit and cut long runs. `semantic_window_words=1`
+  no longer drops the last word.
+
 ## 0.6.0
 
 Security hardening for the findings in `SECURITY_AUDIT.md`. Regression tests: `tests/test_hardening.py`.
