@@ -80,7 +80,7 @@ for m in matches:
 | `open notepad` | `[[OPEN:cmd]]` | ⛔ blocked (`group_in_message`: the user never typed `cmd`) |
 | `open notepad` | `[[OPEN:powershell -enc …]]` | ⛔ blocked (`strict_tokens`: not a safe token) |
 
-The captured value must be typed by the user (`group_in_message`, on by default). If your model is expected to translate the request ("open the calculator" → `[[OPEN:calc]]`), set `group_in_message=False` — but then a confirmation keyword confirms the marker with *any* captured value, so check it against an allow-list. The same marker repeated in one reply is confirmed once (`allow_repeats=True` to allow more), and `max_per_turn=1` caps how many markers of one action a single message can confirm. A pattern may have at most one capture group.  `ActionMatch.reason` says why a marker was blocked.
+The captured value must be typed by the user (`group_in_message`, on by default). If your model is expected to translate the request ("open the calculator" → `[[OPEN:calc]]`), set `group_in_message=False` — but then a confirmation keyword confirms the marker with *any* captured value, so check it against an allow-list. The same marker repeated in one reply is confirmed once (`allow_repeats=True` to allow more), and `max_per_turn=1` caps how many markers of one action a single message can confirm. A pattern may have at most one capture group. `ActionMatch.reason` says why a marker was blocked.
 
 `is_safe_token()` accepts words of letters/digits/`_`/`-` separated by single spaces, with no word starting with `-` (no option injection). It is not an allow-list — `cmd` is a safe token — so check the value against the apps you actually support.
 
